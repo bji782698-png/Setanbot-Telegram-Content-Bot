@@ -156,7 +156,7 @@ bot.callbackQuery(/^admin:(.+)$/, async (ctx) => {
 });
 
 // All other admin sub-callbacks (afolder:, acfolder:, etc.)
-bot.callbackQuery(/^(afolder|acfolder|acitem|acupload|acedit_|actoggle|acdelete|acaccess|afj|afj_type|awelcome|abc|auser|aadmin|astorage|asettings):(.+)$/, async (ctx) => {
+bot.callbackQuery(/^(afolder|acfolder|acitem|acupload|acedit_title|acedit_desc|actoggle|acdelete|acaccess|afj|afj_type|awelcome|abc|auser|aadmin|astorage|asettings):(.+)$/, async (ctx) => {
   const uid = ctx.from.id;
   if (!await isAdmin(uid)) {
     return ctx.answerCallbackQuery({ text: 'Not an admin.', show_alert: true });
@@ -167,8 +167,10 @@ bot.callbackQuery(/^(afolder|acfolder|acitem|acupload|acedit_|actoggle|acdelete|
 // ---- Text message handling (for multi-step flows) ----
 
 bot.on('message:text', async (ctx, next) => {
-  // Skip commands (handled above)
-  if (ctx.message.text.startsWith('/')) return next();
+  // Skip commands (handled above). Exception: /skip is used inside admin flows
+  // (clear description/link/username, skip content name) so it must reach them.
+  const isSkip = /^\/skip(@\w+)?$/i.test(ctx.message.text.trim());
+  if (ctx.message.text.startsWith('/') && !isSkip) return next();
 
   // Try admin text flows first
   const handled = await adminRouter.routeAdminText(ctx);
