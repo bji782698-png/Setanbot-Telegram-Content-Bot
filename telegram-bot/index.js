@@ -171,6 +171,18 @@ bot.on('chat_join_request', async (ctx) => {
   }
 });
 
+// Track approval/leave events for request-based force-join channels. A
+// pending request alone never unlocks the bot; approval must arrive first.
+bot.on('chat_member', async (ctx) => {
+  try {
+    const update = ctx.update.chat_member;
+    const { recordChatMemberUpdate } = require('./src/services/forceJoin');
+    await recordChatMemberUpdate(update.chat.id, update.new_chat_member);
+  } catch (err) {
+    logger.error('Chat member status update error:', err.message);
+  }
+});
+
 // ---- Startup ----
 
 async function main() {

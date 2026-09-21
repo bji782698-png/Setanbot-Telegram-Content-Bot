@@ -19,13 +19,11 @@ async function checkMembership(userId, channel) {
     if (status === 'member' || status === 'administrator' || status === 'creator') return true;
     if (status === 'restricted' && member.is_member === true) return true;
 
-    // For request-based channels, the user may have sent a join request but
-    // getChatMember still reports "left" because they are not yet a member.
-    // Fall back to our tracked join_requests table.
+    // A pending join request is not membership. The request must be approved
+    // first; Telegram will then report member/restricted via getChatMember.
     if (channel.requires_approval) {
-      const hasReq = await joinRequestsRepo.hasRequest(userId, channel.id);
-      logger.info(`Force-join: request channel, hasRequest=${hasReq} for user=${userId} channel=${channel.id}`);
-      if (hasReq) return true;
+      const pending = await joinRequestsRepo.hasPendingRequest(userId, channel.id);
+      logger.info(`Force-join: request channel, pending=${pending} for user=${userId} channel=${channel.id}`);
     }
 
     return false;
@@ -33,6 +31,24 @@ async function checkMembership(userId, channel) {
     logger.error(`Force-join check failed: user=${userId} channel="${channel.button_name}" chatId=${chatId} error=${err.message}`);
     return false;
   }
+}
+
+// Telegram sends this update when an administrator approves or removes a
+// requested member. Keep our request status in sync so Check Join can require
+// actual approval instead of treating a pending request as verified.
+async function recordChatMemberUpdate(chatId, member) {
+  if (!member?.user?.id) return false;
+  const status = member.status === 'member'
+    || member.status === 'administrator'
+    || member.status === 'creator'
+    || (member.status === 'restricted' && member.is_member === true)
+    ? 'approved'
+    : member.status === 'kicked'
+      ? 'declined'
+      : 'left';
+  await joinRequestsRepo.updateRequestStatus(member.user.id, chatId, status);
+  logger.info(`Join request status updated: user=${member.user.id} chat=${chatId} status=${status}`);
+  return true;
 }
 
 // Check all enabled channels. Returns { allJoined, missing }
@@ -100,4 +116,10 @@ async function recordJoinRequest(chatId, userId) {
   }
 }
 
-module.exports = { checkMembership, checkAllChannels, getChannelUrl, recordJoinRequest };
+module.exports = {
+  checkMembership,
+  checkAllChannels,
+  getChannelUrl,
+  recordJoinRequest,
+  recordChatMemberUpdate,
+};
