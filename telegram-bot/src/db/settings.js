@@ -1,3 +1,4 @@
+// PATH: telegram-bot/src/db/settings.js
 const supabase = require('./supabase');
 
 const DEFAULTS = {
@@ -18,18 +19,18 @@ const DEFAULTS = {
   referral_timezone: 'Asia/Calcutta',
 };
 
-async function getSetting(key) {
-  const { data, error } = await supabase
-    .from('settings')
-    .select('value')
-    .eq('key', key)
-    .maybeSingle();
-  if (error) throw error;
-  if (data === null) return DEFAULTS[key] ?? null;
-  return data.value;
+// Settings are read on almost every update, so keep them in memory for a short
+// time. Every write through setSetting() clears the cache immediately.
+const CACHE_TTL_MS = 30 * 1000;
+let cache = { at: 0, map: null, loading: null };
+let version = 0; // bumps on every write so an in-flight (stale) load can't refill the cache
+
+function invalidate() {
+  version++;
+  cache = { at: 0, map: null, loading: null };
 }
 
-async function getAllSettings() {
+async function loadAll() {
   const { data, error } = await supabase.from('settings').select('key, value');
   if (error) throw error;
   const map = {};
@@ -37,11 +38,35 @@ async function getAllSettings() {
   return { ...DEFAULTS, ...map };
 }
 
+async function getAllSettings() {
+  if (cache.map && Date.now() - cache.at < CACHE_TTL_MS) return { ...cache.map };
+  if (!cache.loading) {
+    const v = version;
+    const loading = loadAll()
+      .then((map) => {
+        if (v === version) cache = { at: Date.now(), map, loading: null };
+        return map;
+      })
+      .catch((err) => {
+        if (v === version) cache.loading = null;
+        throw err;
+      });
+    cache.loading = loading;
+  }
+  return { ...(await cache.loading) };
+}
+
+async function getSetting(key) {
+  const all = await getAllSettings();
+  return all[key] ?? null;
+}
+
 async function setSetting(key, value, updatedBy) {
   const { error } = await supabase
     .from('settings')
     .upsert({ key, value: String(value), updated_by: updatedBy, updated_at: new Date().toISOString() }, { onConflict: 'key' });
   if (error) throw error;
+  invalidate();
 }
 
 module.exports = { getSetting, getAllSettings, setSetting, DEFAULTS };
