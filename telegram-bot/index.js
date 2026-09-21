@@ -1,0 +1,202 @@
+require('dotenv').config();
+
+const { bot } = require('./src/services/telegram');
+const { isSuperAdmin, isAdmin, adminOnly, hasPermission } = require('./src/services/permissions');
+const { PERMISSIONS } = require('./src/config/constants');
+const userHandlers = require('./src/handlers/user/userHandlers');
+const adminRouter = require('./src/handlers/admin');
+const folderHandlers = require('./src/handlers/admin/folderHandlers');
+const contentHandlers = require('./src/handlers/admin/contentHandlers');
+const forceJoinHandlers = require('./src/handlers/admin/forceJoinHandlers');
+const welcomeHandlers = require('./src/handlers/admin/welcomeHandlers');
+const broadcastHandlers = require('./src/handlers/admin/broadcastHandlers');
+const userAdminHandlers = require('./src/handlers/admin/userHandlers');
+const adminMgmtHandlers = require('./src/handlers/admin/adminHandlers');
+const storageHandlers = require('./src/handlers/admin/storageHandlers');
+const settingsHandlers = require('./src/handlers/admin/settingsHandlers');
+const session = require('./src/utils/session');
+const logger = require('./src/utils/logger');
+const { ensureSuperAdmin } = require('./src/utils/bootstrap');
+const { startHealthServer } = require('./src/services/health');
+
+// ---- Middleware ----
+
+// Only respond in private chats (not groups) unless it's an admin command
+bot.use(async (ctx, next) => {
+  // Allow callback queries (they come from button taps in private chats)
+  if (ctx.callbackQuery) return next();
+  // Join requests originate from the channel and must reach the tracker.
+  if (ctx.update?.chat_join_request) return next();
+  if (ctx.chat?.type && ctx.chat.type !== 'private') {
+    return; // silently ignore group messages
+  }
+  return next();
+});
+
+// Error wrapper
+bot.catch((err) => {
+  logger.error('Bot error:', err.message, err.stack);
+});
+
+// ---- Commands ----
+
+bot.command('start', async (ctx) => {
+  try {
+    await userHandlers.handleStart(ctx);
+  } catch (err) {
+    logger.error('Start error:', err.message);
+    await ctx.reply('⚠️ Something went wrong. Please try again.');
+  }
+});
+
+bot.command('admin', async (ctx) => {
+  const uid = ctx.from.id;
+  if (!await isAdmin(uid)) {
+    return ctx.reply('⛔️ You are not an admin.');
+  }
+    const perms = await (require('./src/services/permissions')).getEffectivePermissions(uid);
+  const { adminPanelKeyboard } = require('./src/keyboards/keyboards');
+  const kb = adminPanelKeyboard(perms);
+  const role = isSuperAdmin(uid) ? '👑 Super Admin' : '👨‍💼 Sub-Admin';
+  await ctx.reply(`⚙️ ADMIN PANEL\n\nRole: ${role}\n\nSelect an option:`, { reply_markup: kb });
+});
+
+bot.command('done', async (ctx) => {
+  // Handled in admin text router for upload flow; if not in flow, ignore
+  const s = session.get(ctx.from.id);
+  if (s?.flow === 'content_upload' && (isSuperAdmin(ctx.from.id) || await hasPermission(ctx.from.id, PERMISSIONS.UPLOAD_CONTENT))) {
+    return contentHandlers.finishUpload(ctx);
+  }
+});
+
+bot.command('cancel', async (ctx) => {
+  session.clear(ctx.from.id);
+  await ctx.reply('✅ Operation cancelled.');
+});
+
+// ---- User callbacks ----
+
+bot.callbackQuery('join_channels', async (ctx) => {
+  await userHandlers.handleJoinChannels(ctx);
+});
+
+bot.callbackQuery('check_join', async (ctx) => {
+  await userHandlers.handleCheckJoin(ctx);
+});
+
+bot.callbackQuery('see_videos', async (ctx) => {
+  await userHandlers.handleSeeVideos(ctx);
+});
+
+// Folder navigation: open_folder:<id>
+bot.callbackQuery(/^open_folder:(.*)$/, async (ctx) => {
+  const folderId = ctx.match?.[1];
+  if (folderId === 'null' || !folderId) {
+    await userHandlers.showFolderView(ctx, null);
+  } else {
+    await userHandlers.handleOpenFolder(ctx, folderId);
+  }
+  await ctx.answerCallbackQuery();
+});
+
+// View content: view_content:<id>
+bot.callbackQuery(/^view_content:(.*)$/, async (ctx) => {
+  await userHandlers.handleViewContent(ctx, ctx.match[1]);
+});
+
+// ---- Admin callbacks ----
+
+// Admin panel entry: admin:panel
+bot.callbackQuery('admin:panel', async (ctx) => {
+  const uid = ctx.from.id;
+  if (!await isAdmin(uid)) {
+    return ctx.answerCallbackQuery({ text: 'Not an admin.', show_alert: true });
+  }
+  await adminRouter.showPanel(ctx);
+});
+
+// All admin: callbacks
+bot.callbackQuery(/^admin:(.+)$/, async (ctx) => {
+  const uid = ctx.from.id;
+  if (!await isAdmin(uid)) {
+    return ctx.answerCallbackQuery({ text: 'Not an admin.', show_alert: true });
+  }
+  await adminRouter.routeAdminCallback(ctx);
+});
+
+// All other admin sub-callbacks (afolder:, acfolder:, etc.)
+bot.callbackQuery(/^(afolder|acfolder|acitem|acupload|acedit_|actoggle|acdelete|acaccess|afj|afj_type|awelcome|abc|auser|aadmin|astorage|asettings):(.+)$/, async (ctx) => {
+  const uid = ctx.from.id;
+  if (!await isAdmin(uid)) {
+    return ctx.answerCallbackQuery({ text: 'Not an admin.', show_alert: true });
+  }
+  await adminRouter.routeAdminSubCallback(ctx);
+});
+
+// ---- Text message handling (for multi-step flows) ----
+
+bot.on('message:text', async (ctx, next) => {
+  // Skip commands (handled above)
+  if (ctx.message.text.startsWith('/')) return next();
+
+  // Try admin text flows first
+  const handled = await adminRouter.routeAdminText(ctx);
+  if (handled) return;
+
+  return next();
+});
+
+// Media messages during upload flow
+bot.on('message', async (ctx, next) => {
+  const s = session.get(ctx.from.id);
+  if (s?.flow === 'content_upload' && (isSuperAdmin(ctx.from.id) || await hasPermission(ctx.from.id, PERMISSIONS.UPLOAD_CONTENT))) {
+    const handled = await contentHandlers.collectUploadMessage(ctx);
+    if (handled) return;
+  }
+  return next();
+});
+
+// Track join requests for request-based channels (no auto-approval)
+bot.on('chat_join_request', async (ctx) => {
+  try {
+    const { recordJoinRequest } = require('./src/services/forceJoin');
+    const chatId = ctx.chat_join_request.chat.id;
+    const userId = ctx.chat_join_request.from.id;
+    const recorded = await recordJoinRequest(chatId, userId);
+    if (recorded) {
+      logger.info(`Join request recorded: user ${userId} → chat ${chatId}`);
+    }
+  } catch (err) {
+    logger.error('Join request tracking error:', err.message);
+  }
+});
+
+// ---- Startup ----
+
+async function main() {
+  const healthServer = startHealthServer();
+  await ensureSuperAdmin();
+  await bot.start({
+    allowed_updates: [
+      'message',
+      'edited_message',
+      'callback_query',
+      'chat_join_request',
+      'chat_member',
+      'my_chat_member',
+    ],
+    onStart: (me) => {
+      logger.info(`Bot started as @${me.username}`);
+    },
+  });
+}
+
+main().catch((err) => {
+  logger.error('Fatal startup error:', err.message, err.stack);
+  process.exit(1);
+});
+
+process.once('SIGTERM', () => {
+  bot.stop();
+  process.exit(0);
+});

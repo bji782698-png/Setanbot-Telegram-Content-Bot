@@ -1,0 +1,204 @@
+const { api } = require('../../services/telegram');
+const settingsRepo = require('../../db/settings');
+const forceJoinRepo = require('../../db/forceJoin');
+const foldersRepo = require('../../db/folders');
+const contentRepo = require('../../db/content');
+const usersRepo = require('../../db/users');
+const storageService = require('../../services/storage');
+const forceJoinService = require('../../services/forceJoin');
+const { welcomeKeyboard, joinKeyboard, folderKeyboard } = require('../../keyboards/keyboards');
+const { isSuperAdmin, isAdmin } = require('../../services/permissions');
+const logger = require('../../utils/logger');
+const referralsRepo = require('../../db/referrals');
+const { botUsername } = require('../../config/env');
+
+async function handleStart(ctx) {
+  const uid = ctx.from.id;
+  const user = ctx.from;
+
+  const existingUser = await usersRepo.getUser(uid);
+  await usersRepo.upsertUser(user);
+  await usersRepo.touchActivity(uid);
+  const startPayload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
+  if (!existingUser && startPayload.startsWith('ref_')) {
+    await referralsRepo.registerReferral(startPayload.slice(4), uid);
+  }
+
+  // Check if blocked
+  const dbUser = await usersRepo.getUser(uid);
+  if (dbUser?.is_blocked) {
+    return ctx.reply('⛔️ You have been blocked from using this bot.');
+  }
+
+  // If this is an admin, show admin panel hint
+  const admin = await isAdmin(uid);
+
+  const settings = await settingsRepo.getAllSettings();
+
+  // Build welcome message — no channel names or links shown here
+  let text = settings.welcome_text || '👋 Welcome!';
+  if (settings.instructions_text) text += `\n\n${settings.instructions_text}`;
+
+  const kb = await welcomeKeyboard();
+
+  // Send demo image if configured, otherwise text-only
+  if (settings.demo_image && settings.demo_image.trim()) {
+    try {
+      await ctx.replyWithPhoto(settings.demo_image, { caption: text, parse_mode: 'HTML', reply_markup: kb });
+    } catch (err) {
+      logger.warn('Demo image failed, sending text:', err.message);
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+    }
+  } else {
+    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+  }
+
+  // If admin, show admin panel button
+  if (admin) {
+    const adminKb = new (require('grammy').InlineKeyboard)().text(settings.panel_button_text, 'admin:panel');
+    await ctx.reply('👨‍💼 You have admin access.', { reply_markup: adminKb });
+  }
+}
+
+// "Next" button from welcome page → show the join page
+async function handleJoinChannels(ctx) {
+  const channels = await forceJoinRepo.listEnabledChannels();
+  const settings = await settingsRepo.getAllSettings();
+
+  if (channels.length === 0) {
+    // No channels required — go straight to videos
+    return handleSeeVideos(ctx);
+  }
+
+  const kb = await joinKeyboard();
+
+  const text = `📢 To access our content, please join all the channels below.\n\n` +
+    `Click each Join button, then come back and tap "${settings.check_button_text}".`;
+
+  try {
+    await ctx.editMessageText(text, { reply_markup: kb });
+  } catch (err) {
+    await ctx.reply(text, { reply_markup: kb });
+  }
+  await ctx.answerCallbackQuery();
+}
+
+async function handleCheckJoin(ctx) {
+  const uid = ctx.from.id;
+  const { allJoined, missing } = await forceJoinService.checkAllChannels(uid);
+
+  if (allJoined) {
+    await referralsRepo.markReferralValid(uid);
+    const settings = await settingsRepo.getAllSettings();
+    const { InlineKeyboard } = require('grammy');
+    const kb = new InlineKeyboard().text(settings.videos_button_text, 'see_videos');
+    await ctx.editMessageText(
+      '✅ Membership verified! You can now access our content library.',
+      { reply_markup: kb }
+    );
+    await ctx.answerCallbackQuery('✅ Verified!');
+  } else {
+    const { getChannelUrl } = require('../../services/forceJoin');
+    const names = missing.map((ch) => {
+      const name = ch.button_name || 'Channel';
+      const url = getChannelUrl(ch);
+      return url ? `${name} (${url})` : name;
+    }).join('\n');
+    await ctx.answerCallbackQuery({
+      text: `❌ You haven't joined ${missing.length} channel(s) yet:\n\n${names}\n\nPlease join all channels and try again.`,
+      show_alert: true,
+    });
+  }
+}
+
+async function handleSeeVideos(ctx) {
+  // Verify force join before allowing access
+  const uid = ctx.from.id;
+  const { allJoined } = await forceJoinService.checkAllChannels(uid);
+  const channels = await forceJoinRepo.listEnabledChannels();
+
+  if (channels.length > 0 && !allJoined) {
+    return ctx.answerCallbackQuery({
+      text: '❌ Please join all required channels first, then click Check Join.',
+      show_alert: true,
+    });
+  }
+
+  await referralsRepo.markReferralValid(uid);
+  await usersRepo.touchActivity(uid);
+  await showFolderView(ctx, null);
+  await ctx.answerCallbackQuery();
+}
+
+// Show a folder view (list of sub-folders + content). parentId null = root.
+async function showFolderView(ctx, parentId) {
+  let breadcrumb = [];
+  if (parentId) {
+    breadcrumb = await foldersRepo.getFolderPath(parentId);
+  }
+
+  const kb = await folderKeyboard(parentId, breadcrumb);
+
+  let title;
+  if (breadcrumb.length === 0) {
+    title = '📚 Content Library\n\nSelect a category:';
+  } else {
+    const names = breadcrumb.map((f) => f.name).join(' › ');
+    title = `📁 ${names}\n\nSelect an option:`;
+  }
+
+  if (ctx.callbackQuery) {
+    try {
+      await ctx.editMessageText(title, { reply_markup: kb });
+    } catch (err) {
+      await ctx.reply(title, { reply_markup: kb });
+    }
+  } else {
+    await ctx.reply(title, { reply_markup: kb });
+  }
+}
+
+async function handleOpenFolder(ctx, folderId) {
+  await showFolderView(ctx, folderId);
+  await ctx.answerCallbackQuery();
+}
+
+async function handleViewContent(ctx, contentId) {
+  const item = await contentRepo.getContent(contentId);
+  if (!item || !item.is_active) {
+    await ctx.answerCallbackQuery({ text: 'Content not available.', show_alert: true });
+    return;
+  }
+
+  await usersRepo.touchActivity(ctx.from.id);
+  const access = await referralsRepo.canAccessContent(ctx.from.id, item);
+  if (!access.allowed) {
+    const { completed, required } = access.progress;
+    const link = botUsername ? `\n\nYour referral link:\nhttps://t.me/${botUsername}?start=ref_${ctx.from.id}` : '';
+    await ctx.answerCallbackQuery({
+      text: `Referral progress: ${completed}/${required}. Remaining: ${required - completed}.`,
+      show_alert: true,
+    });
+    await ctx.reply(
+      `Daily referral requirement: ${required}\nCompleted: ${completed}/${required}\nRemaining: ${required - completed}${link}`,
+    );
+    return;
+  }
+  await contentRepo.markUnlocked(ctx.from.id, contentId, access.progress?.date);
+  await ctx.answerCallbackQuery('Loading content...');
+
+  const result = await storageService.sendStoredContent(ctx.chat.id, item);
+  if (!result.success) {
+    await ctx.reply('⚠️ Could not retrieve this content. Please try again later.');
+  }
+}
+
+module.exports = {
+  handleStart,
+  handleJoinChannels,
+  handleCheckJoin,
+  handleSeeVideos,
+  handleOpenFolder,
+  handleViewContent,
+  showFolderView,
+};

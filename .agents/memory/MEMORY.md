@@ -1,0 +1,1 @@
+- [Supabase schema prerequisite](supabase-schema-prerequisite.md) — provision the canonical external Supabase schema before starting the bot.
