@@ -45,6 +45,9 @@ async function showChannelDetail(ctx, channelId) {
   text += `Username: ${ch.channel_username ? '@' + ch.channel_username : '—'}\n`;
   text += `Channel ID: ${ch.channel_id || '—'}\n`;
   text += `Request Channel: ${ch.requires_approval ? 'Yes' : 'No'}\n`;
+  if (ch.requires_approval) {
+    text += `Auto Link: ${ch.channel_id || ch.channel_username ? 'ON (bot creates the request link itself)' : 'OFF — set Channel ID to enable'}\n`;
+  }
   text += `Status: ${ch.is_enabled ? 'Enabled' : 'Disabled'}`;
 
   await ctx.editMessageText(text, { reply_markup: kb });
@@ -60,7 +63,8 @@ async function startAdd(ctx) {
   await ctx.reply(
     '📝 Add a Force Join Channel — Step 1/3\n\n' +
     'Send the channel invite link (e.g. https://t.me/+AbCdEf) or @username (without @).\n\n' +
-    'This will be the button users tap to join. The bot must be an admin in the channel.'
+    'For a Request channel you can send /skip — the bot will then create the request link AUTOMATICALLY (you only need the Channel ID in the next step).\n\n' +
+    'The bot must be an admin in the channel (with the "Invite Users" permission for auto links).'
   );
   await ctx.answerCallbackQuery();
 }
@@ -140,7 +144,9 @@ async function handleTextInput(ctx) {
     if (s.step === 1) {
       let link = null;
       let username = null;
-      if (text.startsWith('http://') || text.startsWith('https://') || text.startsWith('t.me/')) {
+      if (text === '/skip') {
+        // no manual link: bot will auto-generate one (needs channel ID in step 2)
+      } else if (text.startsWith('http://') || text.startsWith('https://') || text.startsWith('t.me/')) {
         link = text;
       } else {
         username = text.replace(/^@/, '');
@@ -163,6 +169,9 @@ async function handleTextInput(ctx) {
           await ctx.reply('⚠️ Invalid numeric ID. Please send a number (e.g. -100123456789), or /skip.');
           return true;
         }
+      } else if (!s.link && !s.username) {
+        await ctx.reply('⚠️ You skipped the link, so the Channel ID is required (e.g. -100123456789).');
+        return true;
       }
       session.update(ctx.from.id, { step: 3, channelId });
       const kb = new InlineKeyboard();
@@ -173,7 +182,7 @@ async function handleTextInput(ctx) {
         '📝 Step 3/3 — Channel Type\n\n' +
         'Choose the channel type:\n\n' +
         '• Normal — users join directly via the link\n' +
-        '• Request — users send a join request (channel has "Approve new members" enabled). The bot checks if the request was sent.',
+        '• Request — users send a join request (channel has "Approve new members" enabled). The bot creates the request link automatically (when Channel ID is set) and checks if the request was sent.',
         { reply_markup: kb }
       );
       return true;
@@ -261,7 +270,10 @@ async function handleTypeSelection(ctx, type) {
     details: { channelId, username, link, requiresApproval },
   });
   session.clear(ctx.from.id);
-  await ctx.editMessageText('✅ Channel added successfully! You can edit its name and settings from the channel detail page.');
+  const autoNote = requiresApproval && !channelId && !username
+    ? '\n\n⚠️ No Channel ID set — auto link is OFF, the saved link will be used. Add the Channel ID to enable auto links.'
+    : (requiresApproval ? '\n\n🔗 Auto request link is ON.' : '');
+  await ctx.editMessageText('✅ Channel added successfully! You can edit its name and settings from the channel detail page.' + autoNote);
   await ctx.answerCallbackQuery('✅ Added!');
 }
 
