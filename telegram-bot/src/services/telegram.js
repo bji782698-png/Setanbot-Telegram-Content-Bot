@@ -1,6 +1,7 @@
 // PATH: telegram-bot/src/services/telegram.js
 const { Bot } = require('grammy');
 const env = require('../config/env');
+const logger = require('../utils/logger');
 
 const bot = new Bot(env.botToken);
 
@@ -8,7 +9,10 @@ const bot = new Bot(env.botToken);
 //  - answerCallbackQuery: "query is too old" / "query ID is invalid" (button tap expired)
 //  - editMessageText: "message is not modified" (same text tapped twice)
 bot.api.config.use(async (prev, method, payload, signal) => {
+  const t0 = Date.now();
   const res = await prev(method, payload, signal);
+  const ms = Date.now() - t0;
+  if (ms > 1500 && method !== 'getUpdates') logger.warn(`SLOW Telegram API ${method}: ${ms}ms`);
   if (!res.ok) {
     const desc = res.description || '';
     if (method === 'answerCallbackQuery' && /query is too old|query ID is invalid/i.test(desc)) {
