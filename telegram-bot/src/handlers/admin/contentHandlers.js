@@ -86,7 +86,7 @@ async function startUpload(ctx, folderId, contentId = null) {
     '📤 Upload Mode\n\nSend videos/photos/documents to this chat. ' +
     'Each message will be stored in the Storage Channel and added to this folder.\n\n' +
     'When done, click the button below or send /done.',
-    { reply_markup: new InlineKeyboard().text('✅ Done', 'acupload_done') }
+    { reply_markup: new InlineKeyboard().text('✅ Done', 'acupload:done') }
   );
   await ctx.answerCallbackQuery();
 }
