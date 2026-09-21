@@ -1,3 +1,4 @@
+// PATH: telegram-bot/index.js
 require('dotenv').config();
 
 const { bot } = require('./src/services/telegram');
@@ -21,12 +22,30 @@ const { startHealthServer } = require('./src/services/health');
 
 // ---- Middleware ----
 
+// SPEED FIX: grammY long polling handles updates strictly one after another, so
+// one slow update (content sending, broadcast, slow DB call) froze the bot for
+// everybody. This runs different users in parallel, while keeping the updates
+// of the SAME user in order (needed for the multi-step admin flows).
+const userQueues = new Map();
+bot.use((ctx, next) => {
+  const key = ctx.from?.id ?? ctx.chat?.id ?? 'system';
+  const previous = userQueues.get(key) || Promise.resolve();
+  const run = previous.then(() => next());
+  const tail = run.catch(() => {});
+  userQueues.set(key, tail);
+  tail.then(() => {
+    if (userQueues.get(key) === tail) userQueues.delete(key);
+  });
+  run.catch((err) => logger.error('Bot error:', err.message, err.stack));
+  // Intentionally NOT returning the promise: polling continues immediately.
+});
+
 // Only respond in private chats (not groups) unless it's an admin command
 bot.use(async (ctx, next) => {
   // Allow callback queries (they come from button taps in private chats)
   if (ctx.callbackQuery) return next();
-  // Join requests originate from the channel and must reach the tracker.
-  if (ctx.update?.chat_join_request) return next();
+  // Join requests and member updates originate from the channel and must reach the tracker.
+  if (ctx.update?.chat_join_request || ctx.update?.chat_member || ctx.update?.my_chat_member) return next();
   if (ctx.chat?.type && ctx.chat.type !== 'private') {
     return; // silently ignore group messages
   }
@@ -162,10 +181,8 @@ bot.on('chat_join_request', async (ctx) => {
     const { recordJoinRequest } = require('./src/services/forceJoin');
     const chatId = ctx.chat_join_request.chat.id;
     const userId = ctx.chat_join_request.from.id;
-    const recorded = await recordJoinRequest(chatId, userId);
-    if (recorded) {
-      logger.info(`Join request recorded: user ${userId} → chat ${chatId}`);
-    }
+    const title = ctx.chat_join_request.chat.title;
+    await recordJoinRequest(chatId, userId, title);
   } catch (err) {
     logger.error('Join request tracking error:', err.message);
   }
@@ -177,7 +194,7 @@ bot.on('chat_member', async (ctx) => {
   try {
     const update = ctx.update.chat_member;
     const { recordChatMemberUpdate } = require('./src/services/forceJoin');
-    await recordChatMemberUpdate(update.chat.id, update.new_chat_member);
+    await recordChatMemberUpdate(update.chat.id, update.new_chat_member, update.old_chat_member);
   } catch (err) {
     logger.error('Chat member status update error:', err.message);
   }
@@ -206,6 +223,10 @@ async function main() {
 main().catch((err) => {
   logger.error('Fatal startup error:', err.message, err.stack);
   process.exit(1);
+});
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled rejection:', reason?.message || reason);
 });
 
 process.once('SIGTERM', () => {
