@@ -29,8 +29,20 @@ const { startHealthServer } = require('./src/services/health');
 const userQueues = new Map();
 bot.use((ctx, next) => {
   const key = ctx.from?.id ?? ctx.chat?.id ?? 'system';
+  const arrived = Date.now();
   const previous = userQueues.get(key) || Promise.resolve();
-  const run = previous.then(() => next());
+  const run = previous.then(() => {
+    const waited = Date.now() - arrived;
+    return Promise.resolve(next()).finally(() => {
+      const total = Date.now() - arrived;
+      if (total > 1500) {
+        const type = Object.keys(ctx.update).find((k) => k !== 'update_id');
+        const what = ctx.callbackQuery?.data || ctx.message?.text?.slice(0, 20) || '';
+        const lag = ctx.message?.date ? `, telegram delivery lag ${Math.round(Date.now() / 1000 - ctx.message.date)}s` : '';
+        logger.warn(`SLOW update ${type} "${what}": waited ${waited}ms in queue + handled in ${total - waited}ms${lag}`);
+      }
+    });
+  });
   const tail = run.catch(() => {});
   userQueues.set(key, tail);
   tail.then(() => {
@@ -179,9 +191,11 @@ bot.on('message', async (ctx, next) => {
 bot.on('chat_join_request', async (ctx) => {
   try {
     const { recordJoinRequest } = require('./src/services/forceJoin');
-    const chatId = ctx.chat_join_request.chat.id;
-    const userId = ctx.chat_join_request.from.id;
-    const title = ctx.chat_join_request.chat.title;
+    // NOTE: the raw update is ctx.update.chat_join_request (ctx.chat_join_request does not exist)
+    const req = ctx.update.chat_join_request;
+    const chatId = req.chat.id;
+    const userId = req.from.id;
+    const title = req.chat.title;
     await recordJoinRequest(chatId, userId, title);
   } catch (err) {
     logger.error('Join request tracking error:', err.message);
