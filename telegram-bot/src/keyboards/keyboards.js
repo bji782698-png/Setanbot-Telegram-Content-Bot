@@ -24,18 +24,16 @@ async function welcomeKeyboard(settingsOverride = null, channelsOverride = null)
 async function joinKeyboard(settingsOverride = null, channelsOverride = null) {
   const settings = settingsOverride || await settingsRepo.getAllSettings();
   const channels = channelsOverride || await forceJoinRepo.listEnabledChannels();
-  const { getChannelUrl } = require('../services/forceJoin');
+  const { getJoinUrl } = require('../services/forceJoin');
   const kb = new InlineKeyboard();
 
-  let idx = 1;
-  for (const ch of channels) {
-    if (!ch.is_enabled) continue;
-    const url = getChannelUrl(ch);
-    if (url) {
-      kb.url(`🔗 Join ${idx}`, url).row();
-    }
-    idx++;
-  }
+  const active = channels.filter((ch) => ch.is_enabled);
+  // Resolve all URLs in parallel (request channels get an auto-generated link)
+  const urls = await Promise.all(active.map((ch) => getJoinUrl(ch)));
+
+  active.forEach((ch, i) => {
+    if (urls[i]) kb.url(`🔗 Join ${i + 1}`, urls[i]).row();
+  });
 
   kb.text(`✅ ${settings.check_button_text}`, 'check_join');
   return kb;
