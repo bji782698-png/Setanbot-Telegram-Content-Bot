@@ -19,11 +19,13 @@ async function checkMembership(userId, channel) {
     if (status === 'member' || status === 'administrator' || status === 'creator') return true;
     if (status === 'restricted' && member.is_member === true) return true;
 
-    // A pending join request is not membership. The request must be approved
-    // first; Telegram will then report member/restricted via getChatMember.
+    // Request-based channels use the request event itself as confirmation.
+    // This matches Telegram request-gate bots: users do not need to wait for
+    // manual approval before accessing the bot's content.
     if (channel.requires_approval) {
       const pending = await joinRequestsRepo.hasPendingRequest(userId, channel.id);
       logger.info(`Force-join: request channel, pending=${pending} for user=${userId} channel=${channel.id}`);
+      if (pending) return true;
     }
 
     return false;
@@ -33,9 +35,9 @@ async function checkMembership(userId, channel) {
   }
 }
 
-// Telegram sends this update when an administrator approves or removes a
-// requested member. Keep our request status in sync so Check Join can require
-// actual approval instead of treating a pending request as verified.
+// Keep the request record in sync when Telegram reports an approval or leave.
+// Request-based verification itself happens as soon as chat_join_request is
+// received, matching the bot's request-gate behavior.
 async function recordChatMemberUpdate(chatId, member) {
   if (!member?.user?.id) return false;
   const status = member.status === 'member'
@@ -89,6 +91,7 @@ function getVerificationChatId(channel) {
 async function recordJoinRequest(chatId, userId) {
   try {
     const channels = await forceJoinRepo.listEnabledChannels();
+    const requestChannels = channels.filter((ch) => ch.requires_approval);
     for (const ch of channels) {
       if (!ch.requires_approval) continue;
       let targetId = null;
@@ -108,6 +111,19 @@ async function recordJoinRequest(chatId, userId) {
         return true;
       }
     }
+
+    // Private invite links do not reveal a chat ID. If there is exactly one
+    // request channel without a resolvable target, bind the ID from the
+    // verified Telegram update so future checks use getChatMember correctly.
+    const unbound = requestChannels.filter((ch) => !ch.channel_id && !ch.channel_username);
+    if (unbound.length === 1) {
+      const ch = unbound[0];
+      await forceJoinRepo.updateChannel(ch.id, { channel_id: chatId });
+      await joinRequestsRepo.recordRequest(userId, chatId, ch.id);
+      logger.info(`Join request recorded and channel ID learned: user=${userId} chat=${chatId} channel="${ch.button_name}"`);
+      return true;
+    }
+
     logger.warn(`Join request not matched: user=${userId} chat=${chatId} — no matching request channel found`);
     return false;
   } catch (err) {

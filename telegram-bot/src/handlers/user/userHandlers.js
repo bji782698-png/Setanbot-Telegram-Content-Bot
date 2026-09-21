@@ -10,7 +10,6 @@ const { welcomeKeyboard, joinKeyboard, folderKeyboard } = require('../../keyboar
 const { isSuperAdmin, isAdmin } = require('../../services/permissions');
 const logger = require('../../utils/logger');
 const referralsRepo = require('../../db/referrals');
-const joinRequestsRepo = require('../../db/joinRequests');
 const { botUsername } = require('../../config/env');
 
 async function handleStart(ctx) {
@@ -91,28 +90,19 @@ async function handleCheckJoin(ctx) {
   if (allJoined) {
     await referralsRepo.markReferralValid(uid);
     const settings = await settingsRepo.getAllSettings();
+    const channels = await forceJoinRepo.listEnabledChannels();
     const { InlineKeyboard } = require('grammy');
     const kb = new InlineKeyboard().text(settings.videos_button_text, 'see_videos');
+    const requestVerified = channels.some((channel) => channel.requires_approval);
     await ctx.editMessageText(
-      '✅ Membership verified! You can now access our content library.',
+      requestVerified
+        ? '✅ Join request received and verified! You can now access our content library.'
+        : '✅ Membership verified! You can now access our content library.',
       { reply_markup: kb }
     );
     await ctx.answerCallbackQuery('✅ Verified!');
   } else {
     const { getChannelUrl } = require('../../services/forceJoin');
-    const pending = [];
-    for (const ch of missing) {
-      if (ch.requires_approval && await joinRequestsRepo.hasPendingRequest(uid, ch.id)) {
-        pending.push(ch);
-      }
-    }
-    if (pending.length > 0) {
-      await ctx.answerCallbackQuery({
-        text: `⏳ Join request received for ${pending.length} channel(s). Please wait for approval, then check again.`,
-        show_alert: true,
-      });
-      return;
-    }
     const names = missing.map((ch) => {
       const name = ch.button_name || 'Channel';
       const url = getChannelUrl(ch);
