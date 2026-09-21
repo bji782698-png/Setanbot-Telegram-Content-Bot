@@ -1,3 +1,4 @@
+// PATH: telegram-bot/src/handlers/user/userHandlers.js
 const { api } = require('../../services/telegram');
 const settingsRepo = require('../../db/settings');
 const forceJoinRepo = require('../../db/forceJoin');
@@ -15,31 +16,28 @@ const { botUsername } = require('../../config/env');
 async function handleStart(ctx) {
   const uid = ctx.from.id;
   const user = ctx.from;
-
-  const existingUser = await usersRepo.getUser(uid);
-  await usersRepo.upsertUser(user);
-  await usersRepo.touchActivity(uid);
   const startPayload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
-  if (!existingUser && startPayload.startsWith('ref_')) {
-    await referralsRepo.registerReferral(startPayload.slice(4), uid);
-  }
+
+  // Read everything we need in parallel (settings + channels are cached).
+  const [existingUser, admin, settings, channels] = await Promise.all([
+    usersRepo.getUser(uid),
+    isAdmin(uid),
+    settingsRepo.getAllSettings(),
+    forceJoinRepo.listEnabledChannels(),
+  ]);
 
   // Check if blocked
-  const dbUser = await usersRepo.getUser(uid);
-  if (dbUser?.is_blocked) {
+  if (existingUser?.is_blocked) {
     return ctx.reply('⛔️ You have been blocked from using this bot.');
   }
 
-  // If this is an admin, show admin panel hint
-  const admin = await isAdmin(uid);
-
-  const settings = await settingsRepo.getAllSettings();
+  // Make sure the user row exists (also needed for join requests / referrals)
+  await usersRepo.upsertUser(user);
 
   // Build welcome message — no channel names or links shown here
   let text = settings.welcome_text || '👋 Welcome!';
   if (settings.instructions_text) text += `\n\n${settings.instructions_text}`;
 
-  const channels = await forceJoinRepo.listEnabledChannels();
   const kb = await welcomeKeyboard(settings, channels);
 
   // Send demo image if configured, otherwise text-only
@@ -54,6 +52,13 @@ async function handleStart(ctx) {
     await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
   }
 
+  // Bookkeeping AFTER the user already got their reply (doesn't delay them)
+  usersRepo.touchActivity(uid).catch((err) => logger.warn('touchActivity failed:', err.message));
+  if (!existingUser && startPayload.startsWith('ref_')) {
+    referralsRepo.registerReferral(startPayload.slice(4), uid)
+      .catch((err) => logger.warn('registerReferral failed:', err.message));
+  }
+
   // If admin, show admin panel button
   if (admin) {
     const adminKb = new (require('grammy').InlineKeyboard)().text(settings.panel_button_text, 'admin:panel');
@@ -63,8 +68,10 @@ async function handleStart(ctx) {
 
 // "Next" button from welcome page → show the join page
 async function handleJoinChannels(ctx) {
-  const channels = await forceJoinRepo.listEnabledChannels();
-  const settings = await settingsRepo.getAllSettings();
+  const [channels, settings] = await Promise.all([
+    forceJoinRepo.listEnabledChannels(),
+    settingsRepo.getAllSettings(),
+  ]);
 
   if (channels.length === 0) {
     // No channels required — go straight to videos
@@ -86,21 +93,23 @@ async function handleJoinChannels(ctx) {
 
 async function handleCheckJoin(ctx) {
   const uid = ctx.from.id;
-  const { allJoined, missing, channels } = await forceJoinService.checkAllChannels(uid);
+  // fresh: always re-check for real when the user taps "Check Join"
+  const { allJoined, missing, channels } = await forceJoinService.checkAllChannels(uid, { fresh: true });
 
   if (allJoined) {
-    await referralsRepo.markReferralValid(uid);
+    referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
     const settings = await settingsRepo.getAllSettings();
     const { InlineKeyboard } = require('grammy');
     const kb = new InlineKeyboard().text(settings.videos_button_text, 'see_videos');
     const requestVerified = channels.some((channel) => channel.requires_approval);
+    // Answer first so the button spinner stops immediately, then update the message
+    await ctx.answerCallbackQuery('✅ Verified!');
     await ctx.editMessageText(
       requestVerified
         ? '✅ Join request received and verified! You can now access our content library.'
         : '✅ Membership verified! You can now access our content library.',
       { reply_markup: kb }
     );
-    await ctx.answerCallbackQuery('✅ Verified!');
   } else {
     const { getChannelUrl } = require('../../services/forceJoin');
     const names = missing.map((ch) => {
@@ -127,8 +136,8 @@ async function handleSeeVideos(ctx) {
     });
   }
 
-  await referralsRepo.markReferralValid(uid);
-  await usersRepo.touchActivity(uid);
+  referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
+  usersRepo.touchActivity(uid).catch(() => {});
   await showFolderView(ctx, null);
   await ctx.answerCallbackQuery();
 }
