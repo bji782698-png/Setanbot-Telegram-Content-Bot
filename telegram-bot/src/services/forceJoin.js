@@ -131,6 +131,92 @@ async function resolveNumericChatId(channel) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// AUTO request links
+// For "Request" channels the bot creates the invite link itself (with
+// creates_join_request: true) instead of relying on a hand-made link that can
+// hit its limit / expire. One shared link is handed out and rotated
+// automatically (after N uses or M hours); the link from two rotations ago is
+// revoked so links never pile up. Falls back to the manually saved link if the
+// bot cannot create one (e.g. no channel ID, or bot lacks "Invite Users" right).
+// ---------------------------------------------------------------------------
+const AUTO_LINK_MAX_USES = 300;                 // rotate after this many hand-outs
+const AUTO_LINK_MAX_AGE_MS = 6 * 60 * 60 * 1000; // ...or after 6 hours
+const autoLinks = new Map(); // channel record id -> { url, chatId, createdAt, handed, prevUrl, creating }
+const autoLinkWarned = new Set();
+
+async function createAutoLink(channel, state) {
+  const chatId = await resolveNumericChatId(channel);
+  if (chatId === null) return null;
+  const invite = await api.createChatInviteLink(chatId, {
+    name: `auto ${new Date().toISOString().slice(5, 16).replace('T', ' ')}`.slice(0, 32),
+    creates_join_request: true, // NOTE: Telegram does not allow member_limit together with this
+  });
+  // Revoke the link from two rotations ago (best effort); keep the previous one
+  // alive so users who already opened the join page can still use it.
+  if (state?.prevUrl) {
+    api.revokeChatInviteLink(chatId, state.prevUrl).catch(() => {});
+  }
+  return {
+    url: invite.invite_link,
+    chatId,
+    createdAt: Date.now(),
+    handed: 0,
+    prevUrl: state?.url || null,
+  };
+}
+
+async function getAutoRequestLink(channel) {
+  let state = autoLinks.get(channel.id);
+  const stale =
+    !state ||
+    state.handed >= AUTO_LINK_MAX_USES ||
+    Date.now() - state.createdAt > AUTO_LINK_MAX_AGE_MS;
+
+  if (stale) {
+    // Share one in-flight creation between concurrent users
+    if (!state?.creating) {
+      const creating = createAutoLink(channel, state)
+        .then((fresh) => {
+          if (fresh) {
+            autoLinks.set(channel.id, fresh);
+            logger.info(`Auto request link created for channel "${channel.button_name}"`);
+          }
+          return fresh;
+        })
+        .finally(() => {
+          const cur = autoLinks.get(channel.id);
+          if (cur) delete cur.creating;
+        });
+      if (state) state.creating = creating;
+      else autoLinks.set(channel.id, { creating, handed: 0, createdAt: 0 });
+      state = autoLinks.get(channel.id);
+    }
+    const fresh = await state.creating;
+    if (!fresh) return null;
+    state = autoLinks.get(channel.id);
+  }
+
+  state.handed++;
+  return state.url;
+}
+
+// URL the user should tap. Request channels get an auto-generated link.
+async function getJoinUrl(channel) {
+  if (channel.requires_approval) {
+    try {
+      const url = await getAutoRequestLink(channel);
+      if (url) return url;
+    } catch (err) {
+      if (!autoLinkWarned.has(channel.id)) {
+        autoLinkWarned.add(channel.id);
+        logger.warn(`Auto link failed for "${channel.button_name}": ${err.message} — using saved link. Make sure the bot is admin with "Invite Users" permission and the channel ID is set.`);
+      }
+    }
+  }
+  return getChannelUrl(channel);
+}
+
 // Record a join request from the chat_join_request update
 async function recordJoinRequest(chatId, userId, chatTitle) {
   try {
@@ -172,6 +258,7 @@ module.exports = {
   checkMembership,
   checkAllChannels,
   getChannelUrl,
+  getJoinUrl,
   recordJoinRequest,
   recordChatMemberUpdate,
 };
