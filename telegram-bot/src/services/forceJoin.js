@@ -5,6 +5,14 @@ const logger = require('../utils/logger');
 
 // Check if a user is a member of a single channel
 async function checkMembership(userId, channel) {
+  // A confirmed request is the verification signal for request-based
+  // channels. Avoid an extra Telegram API round-trip in this common path.
+  if (channel.requires_approval) {
+    const pending = await joinRequestsRepo.hasPendingRequest(userId, channel.id);
+    logger.info(`Force-join: request channel, pending=${pending} for user=${userId} channel=${channel.id}`);
+    if (pending) return true;
+  }
+
   const chatId = getVerificationChatId(channel);
   if (!chatId) {
     logger.warn(`Force-join: cannot verify channel "${channel.button_name}" — no channel_id, no username, and link is private. Set the numeric Channel ID in admin panel.`);
@@ -18,15 +26,6 @@ async function checkMembership(userId, channel) {
 
     if (status === 'member' || status === 'administrator' || status === 'creator') return true;
     if (status === 'restricted' && member.is_member === true) return true;
-
-    // Request-based channels use the request event itself as confirmation.
-    // This matches Telegram request-gate bots: users do not need to wait for
-    // manual approval before accessing the bot's content.
-    if (channel.requires_approval) {
-      const pending = await joinRequestsRepo.hasPendingRequest(userId, channel.id);
-      logger.info(`Force-join: request channel, pending=${pending} for user=${userId} channel=${channel.id}`);
-      if (pending) return true;
-    }
 
     return false;
   } catch (err) {
@@ -56,14 +55,16 @@ async function recordChatMemberUpdate(chatId, member) {
 // Check all enabled channels. Returns { allJoined, missing }
 async function checkAllChannels(userId) {
   const channels = await forceJoinRepo.listEnabledChannels();
-  if (channels.length === 0) return { allJoined: true, missing: [] };
+  if (channels.length === 0) return { allJoined: true, missing: [], channels: [] };
 
-  const missing = [];
-  for (const ch of channels) {
-    const ok = await checkMembership(userId, ch);
-    if (!ok) missing.push(ch);
-  }
-  return { allJoined: missing.length === 0, missing };
+  const results = await Promise.all(
+    channels.map(async (channel) => ({
+      channel,
+      ok: await checkMembership(userId, channel),
+    })),
+  );
+  const missing = results.filter((result) => !result.ok).map((result) => result.channel);
+  return { allJoined: missing.length === 0, missing, channels };
 }
 
 // Build the join URL for a channel — link takes priority, then username, then ID

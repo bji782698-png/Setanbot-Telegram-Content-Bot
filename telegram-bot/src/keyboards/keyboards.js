@@ -7,23 +7,23 @@ const contentRepo = require('../db/content');
 // ---- User keyboards ----
 
 // Welcome page keyboard — just a "Next" button (or "See Videos" if no channels required)
-async function welcomeKeyboard() {
-  const enabled = await forceJoinRepo.listEnabledChannels();
+async function welcomeKeyboard(settingsOverride = null, channelsOverride = null) {
+  const enabled = channelsOverride || await forceJoinRepo.listEnabledChannels();
   const kb = new InlineKeyboard();
 
   if (enabled.length > 0) {
     kb.text('➡️ Next', 'join_channels');
   } else {
-    const settings = await settingsRepo.getAllSettings();
+    const settings = settingsOverride || await settingsRepo.getAllSettings();
     kb.text(`📚 ${settings.videos_button_text}`, 'see_videos');
   }
   return kb;
 }
 
 // Join page keyboard — "Join 1", "Join 2", "Join 3" buttons + "Check Join" button
-async function joinKeyboard() {
-  const settings = await settingsRepo.getAllSettings();
-  const channels = await forceJoinRepo.listEnabledChannels();
+async function joinKeyboard(settingsOverride = null, channelsOverride = null) {
+  const settings = settingsOverride || await settingsRepo.getAllSettings();
+  const channels = channelsOverride || await forceJoinRepo.listEnabledChannels();
   const { getChannelUrl } = require('../services/forceJoin');
   const kb = new InlineKeyboard();
 

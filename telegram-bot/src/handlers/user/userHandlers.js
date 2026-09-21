@@ -39,7 +39,8 @@ async function handleStart(ctx) {
   let text = settings.welcome_text || '👋 Welcome!';
   if (settings.instructions_text) text += `\n\n${settings.instructions_text}`;
 
-  const kb = await welcomeKeyboard();
+  const channels = await forceJoinRepo.listEnabledChannels();
+  const kb = await welcomeKeyboard(settings, channels);
 
   // Send demo image if configured, otherwise text-only
   if (settings.demo_image && settings.demo_image.trim()) {
@@ -70,7 +71,7 @@ async function handleJoinChannels(ctx) {
     return handleSeeVideos(ctx);
   }
 
-  const kb = await joinKeyboard();
+  const kb = await joinKeyboard(settings, channels);
 
   const text = `📢 To access our content, please join all the channels below.\n\n` +
     `Click each Join button, then come back and tap "${settings.check_button_text}".`;
@@ -85,12 +86,11 @@ async function handleJoinChannels(ctx) {
 
 async function handleCheckJoin(ctx) {
   const uid = ctx.from.id;
-  const { allJoined, missing } = await forceJoinService.checkAllChannels(uid);
+  const { allJoined, missing, channels } = await forceJoinService.checkAllChannels(uid);
 
   if (allJoined) {
     await referralsRepo.markReferralValid(uid);
     const settings = await settingsRepo.getAllSettings();
-    const channels = await forceJoinRepo.listEnabledChannels();
     const { InlineKeyboard } = require('grammy');
     const kb = new InlineKeyboard().text(settings.videos_button_text, 'see_videos');
     const requestVerified = channels.some((channel) => channel.requires_approval);
@@ -118,8 +118,7 @@ async function handleCheckJoin(ctx) {
 async function handleSeeVideos(ctx) {
   // Verify force join before allowing access
   const uid = ctx.from.id;
-  const { allJoined } = await forceJoinService.checkAllChannels(uid);
-  const channels = await forceJoinRepo.listEnabledChannels();
+  const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
 
   if (channels.length > 0 && !allJoined) {
     return ctx.answerCallbackQuery({
