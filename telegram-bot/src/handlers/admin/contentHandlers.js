@@ -6,6 +6,17 @@ const storageService = require('../../services/storage');
 const session = require('../../utils/session');
 const logger = require('../../utils/logger');
 
+// Edit the current menu message on a button tap, or send a fresh message when
+// we are answering a typed message / command (editMessageText fails there).
+async function render(ctx, text, kb) {
+  if (ctx.callbackQuery) {
+    await ctx.editMessageText(text, { reply_markup: kb });
+    await ctx.answerCallbackQuery();
+  } else {
+    await ctx.reply(text, { reply_markup: kb });
+  }
+}
+
 // Show content management root — pick a folder
 async function showContentMenu(ctx) {
   const folders = await foldersRepo.getChildFolders(null);
@@ -41,8 +52,7 @@ async function showFolderContent(ctx, folderId) {
   kb.text('⬅️ Back', folder.parent_id ? `acfolder:${folder.parent_id}` : 'admin:content').row();
 
   let text = `🎬 ${folder.name}\n\nContent items: ${items.length}\nSubfolders: ${children.length}`;
-  await ctx.editMessageText(text, { reply_markup: kb });
-  await ctx.answerCallbackQuery();
+  await render(ctx, text, kb);
 }
 
 // Show single content item detail
@@ -115,32 +125,53 @@ async function collectUploadMessage(ctx) {
   return true;
 }
 
-// Finish upload: forward all collected messages to storage channel, create content rows
+// Finish upload. For NEW content we first ask the admin for its name.
 async function finishUpload(ctx) {
   const s = session.get(ctx.from.id);
   if (!s || s.flow !== 'content_upload') return false;
 
   if (s.messages.length === 0) {
-    await ctx.reply('No messages collected. Upload cancelled.');
     session.clear(ctx.from.id);
+    if (ctx.callbackQuery) await ctx.answerCallbackQuery();
+    await ctx.reply('No messages collected. Upload cancelled.');
     return true;
   }
 
-  const folderId = s.folderId;
-  const messages = s.messages;
+  // Adding files to an existing content keeps its current name.
+  if (s.contentId) {
+    return storeUpload(ctx, s.folderId, s.messages, s.contentId, null);
+  }
+
+  session.set(ctx.from.id, {
+    flow: 'content_upload_name',
+    folderId: s.folderId,
+    messages: s.messages,
+  });
+  if (ctx.callbackQuery) await ctx.answerCallbackQuery();
+  await ctx.reply(
+    `📝 ${s.messages.length} file(s) ready.\n\nSend the NAME for this content (e.g. "Movie Name Part 1").\n\n` +
+    'Send /skip to auto-name it from the first caption or today\'s date. You can rename it later with Edit Title.'
+  );
+  return true;
+}
+
+// Forward all collected messages to the storage channel and create/extend the content row
+async function storeUpload(ctx, folderId, messages, contentId, title) {
   session.clear(ctx.from.id);
 
   await ctx.reply(`⏳ Storing ${messages.length} item(s) in the Storage Channel...`);
 
   let success = 0;
   let failed = 0;
-  const firstTitle = messages[0].caption ? truncate(messages[0].caption, 200) : `Content ${new Date().toLocaleDateString()}`;
-  let content = s.contentId ? await contentRepo.getContent(s.contentId) : null;
+  const autoTitle = messages[0].caption ? truncate(messages[0].caption, 200) : `Content ${new Date().toLocaleDateString()}`;
+  const finalTitle = truncate((title || '').trim(), 200) || autoTitle;
+
+  let content = contentId ? await contentRepo.getContent(contentId) : null;
   if (!content) {
     try {
       content = await contentRepo.createContent({
         folder_id: folderId,
-        title: firstTitle,
+        title: finalTitle,
         description: null,
         access_mode: 'protected',
       });
@@ -150,7 +181,9 @@ async function finishUpload(ctx) {
       return true;
     }
   }
-  const startingOrder = content.items?.length || 0;
+  // Continue after the highest existing order (safe even if items were deleted earlier)
+  const existing = content.items || [];
+  const startingOrder = existing.length ? Math.max(...existing.map((i) => i.sort_order ?? 0)) + 1 : 0;
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     try {
@@ -171,8 +204,8 @@ async function finishUpload(ctx) {
     details: { folderId, total: messages.length, success, failed },
   });
 
-  if (failed === messages.length && !s.contentId) await contentRepo.deleteContent(content.id);
-  await ctx.reply(`✅ Bulk upload complete: ${success} file(s) stored in one content, ${failed} failed.`);
+  if (failed === messages.length && !contentId) await contentRepo.deleteContent(content.id);
+  await ctx.reply(`✅ Bulk upload complete: ${success} file(s) stored in "${content.title}", ${failed} failed.`);
   await showFolderContent(ctx, folderId);
   return true;
 }
@@ -218,9 +251,14 @@ async function startEditDesc(ctx, contentId) {
 // Handle text input during content flows
 async function handleTextInput(ctx) {
   const s = session.get(ctx.from.id);
-  if (!s || !s.flow || !s.flow.startsWith('content_edit_')) return false;
+  if (!s || !s.flow || !(s.flow.startsWith('content_edit_') || s.flow === 'content_upload_name')) return false;
 
-  const text = ctx.message.text;
+  const text = ctx.message.text.trim();
+
+  if (s.flow === 'content_upload_name') {
+    const title = text === '/skip' ? null : text;
+    return storeUpload(ctx, s.folderId, s.messages || [], null, title);
+  }
 
   if (s.flow === 'content_edit_title') {
     await contentRepo.updateContent(s.contentId, { title: text });
