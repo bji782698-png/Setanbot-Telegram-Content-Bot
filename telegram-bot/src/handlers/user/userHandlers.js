@@ -1,40 +1,85 @@
 // PATH: telegram-bot/src/handlers/user/userHandlers.js
-const forceJoinService = require('../../services/forceJoin');
+const { api } = require('../../services/telegram');
 const settingsRepo = require('../../db/settings');
-const usersRepo = require('../../db/users');
-const contentRepo = require('../../db/content');
+const forceJoinRepo = require('../../db/forceJoin');
 const foldersRepo = require('../../db/folders');
-const referralsRepo = require('../../db/referrals');
+const contentRepo = require('../../db/content');
+const usersRepo = require('../../db/users');
+const storageService = require('../../services/storage');
+const forceJoinService = require('../../services/forceJoin');
+const { welcomeKeyboard, joinKeyboard, folderKeyboard } = require('../../keyboards/keyboards');
+const { isSuperAdmin, isAdmin } = require('../../services/permissions');
 const logger = require('../../utils/logger');
+const referralsRepo = require('../../db/referrals');
 const { botUsername } = require('../../config/env');
 
 async function handleStart(ctx) {
   const uid = ctx.from.id;
-  const text = ctx.msg?.text || '';
-  const referralMatch = text.match(/ref_(\d+)/);
-  const referrerId = referralMatch ? Number(referralMatch[1]) : null;
+  const user = ctx.from;
+  const startPayload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
 
-  // Create or touch user
-  await usersRepo.upsertUser(uid, referrerId);
+  const [existingUser, admin, settings, channels] = await Promise.all([
+    usersRepo.getUser(uid),
+    isAdmin(uid),
+    settingsRepo.getAllSettings(),
+    forceJoinRepo.listEnabledChannels(),
+  ]);
 
-  const settings = await settingsRepo.getAllSettings();
-  let message = settings.start_message || 'Welcome to our content library!';
-  const link = botUsername ? `\n\nYour referral link:\nhttps://t.me/${botUsername}?start=ref_${uid}` : '';
-  message += link;
+  if (existingUser?.is_blocked) {
+    return ctx.reply('⛔️ You have been blocked from using this bot.');
+  }
 
-  const { InlineKeyboard } = require('grammy');
-  const kb = new InlineKeyboard().text('✅ Check Join', 'check_join');
+  await usersRepo.upsertUser(user);
+
+  let text = settings.welcome_text || '👋 Welcome!';
+  if (settings.instructions_text) text += `\n\n${settings.instructions_text}`;
+
+  const kb = await welcomeKeyboard(settings, channels);
+
+  if (settings.demo_image && settings.demo_image.trim()) {
+    try {
+      await ctx.replyWithPhoto(settings.demo_image, { caption: text, parse_mode: 'HTML', reply_markup: kb });
+    } catch (err) {
+      logger.warn('Demo image failed, sending text:', err.message);
+      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+    }
+  } else {
+    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+  }
+
+  usersRepo.touchActivity(uid).catch((err) => logger.warn('touchActivity failed:', err.message));
+  if (!existingUser && startPayload.startsWith('ref_')) {
+    referralsRepo.registerReferral(startPayload.slice(4), uid)
+      .catch((err) => logger.warn('registerReferral failed:', err.message));
+  }
+
+  if (admin) {
+    const adminKb = new (require('grammy').InlineKeyboard)().text(settings.panel_button_text, 'admin:panel');
+    await ctx.reply('👨‍💼 You have admin access.', { reply_markup: adminKb });
+  }
+}
+
+async function handleJoinChannels(ctx) {
+  const [channels, settings] = await Promise.all([
+    forceJoinRepo.listEnabledChannels(),
+    settingsRepo.getAllSettings(),
+  ]);
+
+  if (channels.length === 0) {
+    return handleSeeVideos(ctx);
+  }
+
+  const kb = await joinKeyboard(settings, channels);
+
+  const text = `📢 To access our content, please join all the channels below.\n\n` +
+    `Click each Join button, then come back and tap "${settings.check_button_text}".`;
 
   try {
-    if (settings.demo_image && settings.demo_image.trim()) {
-      await ctx.replyWithPhoto(settings.demo_image, { caption: message, parse_mode: 'HTML', reply_markup: kb });
-    } else {
-      await ctx.reply(message, { parse_mode: 'HTML', reply_markup: kb });
-    }
+    await ctx.editMessageText(text, { reply_markup: kb });
   } catch (err) {
-    logger.warn('Demo image failed, sending text:', err.message);
-    await ctx.reply(message, { parse_mode: 'HTML', reply_markup: kb });
+    await ctx.reply(text, { reply_markup: kb });
   }
+  await ctx.answerCallbackQuery();
 }
 
 async function handleCheckJoin(ctx) {
@@ -45,22 +90,7 @@ async function handleCheckJoin(ctx) {
     referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
     const settings = await settingsRepo.getAllSettings();
     const { InlineKeyboard } = require('grammy');
-    const kb = new InlineKeyboard();
-
-    let needsVerification = false;
-    if (settings.human_verify_enabled === 'true') {
-      const user = await usersRepo.getUser(uid);
-      needsVerification = !user?.human_verified;
-    }
-
-    // Always show both buttons if verification is needed
-    if (needsVerification) {
-      kb.text(settings.human_verify_button_text || '🔐 Verify', 'start_human_verify').row();
-      kb.text(settings.videos_button_text, 'see_videos');
-    } else {
-      kb.text(settings.videos_button_text, 'see_videos');
-    }
-
+    const kb = new InlineKeyboard().text(settings.videos_button_text, 'see_videos');
     const requestVerified = channels.some((channel) => channel.requires_approval);
     await ctx.answerCallbackQuery('✅ Verified!');
     await ctx.editMessageText(
@@ -83,27 +113,8 @@ async function handleCheckJoin(ctx) {
   }
 }
 
-async function handleStartVerification(ctx) {
-  const uid = ctx.from.id;
-  const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
-
-  if (channels.length > 0 && !allJoined) {
-    return ctx.answerCallbackQuery({
-      text: '❌ Please join all required channels first, then click Check Join.',
-      show_alert: true,
-    });
-  }
-
-  await ctx.answerCallbackQuery();
-  const humanVerify = require('./humanVerification');
-  return humanVerify.startHumanVerification(ctx);
-}
-
 async function handleSeeVideos(ctx) {
   const uid = ctx.from.id;
-  const settings = await settingsRepo.getAllSettings();
-  
-  // Check force join first
   const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
 
   if (channels.length > 0 && !allJoined) {
@@ -113,14 +124,14 @@ async function handleSeeVideos(ctx) {
     });
   }
 
-  // Check human verification second
+  // ─── Human verification gate ───
+  const settings = await settingsRepo.getAllSettings();
   if (settings.human_verify_enabled === 'true') {
     const user = await usersRepo.getUser(uid);
     if (!user?.human_verified) {
-      return ctx.answerCallbackQuery({
-        text: '⚠️ Please complete human verification first.',
-        show_alert: true,
-      });
+      await ctx.answerCallbackQuery();
+      const humanVerify = require('./humanVerification');
+      return humanVerify.startHumanVerification(ctx);
     }
   }
 
@@ -130,7 +141,6 @@ async function handleSeeVideos(ctx) {
   await ctx.answerCallbackQuery();
 }
 
-// Show a folder view (list of sub-folders + content). parentId null = root.
 async function showFolderView(ctx, parentId) {
   let breadcrumb = [];
   if (parentId) {
@@ -170,117 +180,35 @@ async function handleViewContent(ctx, contentId) {
     return;
   }
 
-  // Load settings and user
-  const settings = await settingsRepo.getAllSettings();
-  const uid = ctx.from.id;
-  const user = await usersRepo.getUser(uid);
-
-  // Render the content detail message
-  const { getViewText, renderContentView } = require('../../utils/contentView');
-  const text = getViewText(item, settings);
-  const kb = await contentKeyboard(item, user, settings);
-
-  if (ctx.callbackQuery) {
-    try {
-      await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb });
-    } catch (err) {
-      await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
-    }
-  } else {
-    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
-  }
-
-  await ctx.answerCallbackQuery();
-}
-
-async function handleUnlock(ctx, contentId) {
-  const uid = ctx.from.id;
-  const item = await contentRepo.getContent(contentId);
-
-  if (!item) {
-    await ctx.answerCallbackQuery({ text: 'Content not found.', show_alert: true });
+  await usersRepo.touchActivity(ctx.from.id);
+  const access = await referralsRepo.canAccessContent(ctx.from.id, item);
+  if (!access.allowed) {
+    const { completed, required } = access.progress;
+    const link = botUsername ? `\n\nYour referral link:\nhttps://t.me/${botUsername}?start=ref_${ctx.from.id}` : '';
+    await ctx.answerCallbackQuery({
+      text: `Referral progress: ${completed}/${required}. Remaining: ${required - completed}.`,
+      show_alert: true,
+    });
+    await ctx.reply(
+      `Daily referral requirement: ${required}\nCompleted: ${completed}/${required}\nRemaining: ${required - completed}${link}`,
+    );
     return;
   }
+  await contentRepo.markUnlocked(ctx.from.id, contentId, access.progress?.date);
+  await ctx.answerCallbackQuery('Loading content...');
 
-  if (item.unlock_type === 'free') {
-    await usersRepo.addUnlockedContent(uid, contentId);
-    await ctx.answerCallbackQuery({ text: '✅ Content unlocked!' });
-    await handleViewContent(ctx, contentId);
-  } else if (item.unlock_type === 'referral') {
-    const settings = await settingsRepo.getAllSettings();
-    const referralCount = await referralsRepo.getValidReferralCount(uid);
-
-    if (referralCount >= item.referral_requirement) {
-      await usersRepo.addUnlockedContent(uid, contentId);
-      await ctx.answerCallbackQuery({ text: '✅ Content unlocked with referrals!' });
-      await handleViewContent(ctx, contentId);
-    } else {
-      const needed = item.referral_requirement - referralCount;
-      await ctx.answerCallbackQuery({
-        text: `You need ${needed} more referral${needed > 1 ? 's' : ''} to unlock this.`,
-        show_alert: true,
-      });
-    }
+  const result = await storageService.sendStoredContent(ctx.chat.id, item);
+  if (!result.success) {
+    await ctx.reply('⚠️ Could not retrieve this content. Please try again later.');
   }
-}
-
-async function contentKeyboard(item, user, settings) {
-  const { InlineKeyboard } = require('grammy');
-  const kb = new InlineKeyboard();
-
-  const isUnlocked = await usersRepo.isContentUnlocked(user.telegram_id, item.id);
-
-  if (!isUnlocked) {
-    if (item.unlock_type === 'free') {
-      kb.text('🔓 Unlock', `unlock:${item.id}`).row();
-    } else if (item.unlock_type === 'referral') {
-      kb.text('🔓 Unlock with Referrals', `unlock:${item.id}`).row();
-    }
-  }
-
-  kb.text('📑 Details', `details:${item.id}`).row();
-  kb.text('← Back', 'folder:null');
-
-  return kb;
-}
-
-async function folderKeyboard(parentId, breadcrumb) {
-  const { InlineKeyboard } = require('grammy');
-  const kb = new InlineKeyboard();
-
-  const folders = await foldersRepo.getFolderChildren(parentId);
-  const content = await contentRepo.getRootContent(parentId);
-
-  // Folders (2 per row)
-  for (let i = 0; i < folders.length; i += 2) {
-    const f1 = folders[i];
-    kb.text(`📁 ${f1.name}`, `folder:${f1.id}`);
-    if (folders[i + 1]) {
-      kb.text(`📁 ${folders[i + 1].name}`, `folder:${folders[i + 1].id}`);
-    }
-    kb.row();
-  }
-
-  // Content (1 per row)
-  for (const item of content) {
-    kb.text(`📄 ${item.title}`, `content:${item.id}`).row();
-  }
-
-  // Back button
-  if (parentId) {
-    kb.text('🔙 Back', 'folder:null');
-  }
-
-  return kb;
 }
 
 module.exports = {
   handleStart,
+  handleJoinChannels,
   handleCheckJoin,
-  handleStartVerification,
   handleSeeVideos,
-  showFolderView,
   handleOpenFolder,
   handleViewContent,
-  handleUnlock,
+  showFolderView,
 };
