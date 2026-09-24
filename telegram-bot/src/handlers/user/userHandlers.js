@@ -193,14 +193,6 @@ async function showFolderView(ctx, parentId) {
     const names = breadcrumb.map((f) => f.name).join(' › ');
     title = `📁 ${names}\n\nSelect an option:`;
   }
-
-  if (ctx.callbackQuery) {
-    try {
-      await ctx.editMessageText(title, { reply_markup: kb });
-    } catch (err) {
-      await ctx.reply(title, { reply_markup: kb });
-    }
-  } else {
     await ctx.reply(title, { reply_markup: kb });
   }
 }
