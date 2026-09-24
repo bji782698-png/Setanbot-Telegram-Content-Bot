@@ -195,8 +195,6 @@ async function showFolderView(ctx, parentId) {
   }
     await ctx.reply(title, { reply_markup: kb });
   }
-}
-
 async function handleOpenFolder(ctx, folderId) {
   await showFolderView(ctx, folderId);
   await ctx.answerCallbackQuery();
