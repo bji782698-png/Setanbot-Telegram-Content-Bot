@@ -164,7 +164,7 @@ async function submitPassword(userId, password) {
   sess.password = password;
 
   try {
-    await sess.client.signIn({ password: async () => password });
+    await sess.client.checkPassword(password);
     sess.stage = 'done';
     const me = await sess.client.getMe();
     const sessionString = sess.client.session.save();
