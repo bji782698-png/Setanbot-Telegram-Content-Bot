@@ -130,18 +130,23 @@ async function handleCheckJoin(ctx) {
 
 async function handleStartVerification(ctx) {
   const uid = ctx.from.id;
-  const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
+  try {
+    const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
 
-  if (channels.length > 0 && !allJoined) {
-    return ctx.answerCallbackQuery({
-      text: '❌ Please join all required channels first, then click Check Join.',
-      show_alert: true,
-    });
+    if (channels.length > 0 && !allJoined) {
+      return ctx.answerCallbackQuery({
+        text: '❌ Please join all required channels first, then click Check Join.',
+        show_alert: true,
+      });
+    }
+
+    await ctx.answerCallbackQuery();
+    const humanVerify = require('./humanVerification');
+    return humanVerify.startHumanVerification(ctx);
+  } catch (err) {
+    logger.error(`handleStartVerification failed for ${uid}: ${err.message}`);
+    try { await ctx.answerCallbackQuery({ text: '⚠️ Something went wrong. Please try again.', show_alert: true }); } catch {}
   }
-
-  await ctx.answerCallbackQuery();
-  const humanVerify = require('./humanVerification');
-  return humanVerify.startHumanVerification(ctx);
 }
 
 async function handleSeeVideos(ctx) {
@@ -160,9 +165,10 @@ async function handleSeeVideos(ctx) {
   if (settings.human_verify_enabled === 'true') {
     const user = await usersRepo.getUser(uid);
     if (!user?.human_verified) {
-      await ctx.answerCallbackQuery();
-      const humanVerify = require('./humanVerification');
-      return humanVerify.startHumanVerification(ctx);
+      return ctx.answerCallbackQuery({
+        text: `⚠️ Please complete "${settings.human_verify_button_text || 'Human Verification'}" first, then tap See Videos again.`,
+        show_alert: true,
+      });
     }
   }
 
