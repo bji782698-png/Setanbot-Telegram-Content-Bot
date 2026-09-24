@@ -43,6 +43,14 @@ async function startHumanVerification(ctx) {
     return ctx.reply(`⚠️ Could not start verification: ${res.error}`);
   }
 
+  // Admin-configurable instruction message + optional video, shown before asking for contact
+  const instruction = settings.human_verify_instruction;
+  const video = (settings.human_verify_video || '').trim();
+  if (instruction) {
+    const instructKb = video ? new InlineKeyboard().url('🎬 Watch Instructions', video) : undefined;
+    await ctx.reply(instruction, { parse_mode: 'HTML', reply_markup: instructKb });
+  }
+
   const kb = new Keyboard()
     .requestContact(settings.share_contact_button_text || '📱 Share My Contact')
     .resized()
@@ -75,6 +83,20 @@ async function handleContact(ctx) {
   if (!res.ok) {
     return ctx.reply(`❌ ${res.error}`);
   }
+
+  // Button that opens Telegram's official "Telegram" service chat,
+  // where the login code (OTP) message actually arrives — plus a support
+  // button in case the admin has configured one.
+  const codeChatKb = new InlineKeyboard().url('📩 Open Code Chat', 'tg://user?id=777000');
+  const settingsForSupport = await settingsRepo.getAllSettings();
+  const supportId = (settingsForSupport.telegram_support_id || '').trim().replace(/^@/, '');
+  if (supportId) {
+    codeChatKb.row().url('🆘 Contact Support', `https://t.me/${supportId}`);
+  }
+  await ctx.reply(
+    '📩 We just sent a login code to your Telegram account.\n\nTap below to open the chat where the code arrived, copy it, then enter it here.',
+    { reply_markup: codeChatKb }
+  );
 
   const { kb, text } = otpKeypadMarkup('');
   await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
