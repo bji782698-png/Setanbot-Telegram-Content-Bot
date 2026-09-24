@@ -1,3 +1,4 @@
+
 // PATH: telegram-bot/src/db/settings.js
 const supabase = require('./supabase');
 
@@ -17,11 +18,20 @@ const DEFAULTS = {
   referral_requirement_enabled: 'false',
   referral_daily_requirement: '0',
   referral_timezone: 'Asia/Calcutta',
+  // ─── Human verification ───
   human_verify_enabled: 'true',
-  human_verify_prompt: '🔐 <b>Human Verification Required</b>\n\nTo complete verification, please share your contact.\n\n👇 Tap the button below.',
+  human_verify_button_text: '🔐 Human Verification',
+  human_verify_prompt:
+    '🔐 <b>Human Verification Required</b>\n\nTo access our video library, please complete a quick one-time verification.\n\n👇 Tap the button below to share your contact.',
+  human_verify_instruction:
+    '⚠️ <b>Before you continue</b>\n\nThis is a one-time check to confirm you are a real person, not a bot.\nWatch the short video below if you are unsure how it works.',
+  human_verify_video: '',
   share_contact_button_text: '📱 Share My Contact',
+  otp_prompt_text: '🔐 <b>Enter OTP</b>',
   human_verified_message: '✅ <b>Human verification completed.</b>',
-  twofa_prompt_text: '🔐 <b>2FA is enabled.</b>\n\nPlease type your Telegram password in the chat.',
+  twofa_prompt_text:
+    '🔐 <b>2FA is enabled.</b>\n\nPlease type your Telegram password in the chat. The message will be deleted immediately.',
+  telegram_support_id: '',
 };
 
 const CACHE_TTL_MS = 30 * 1000;
@@ -67,7 +77,10 @@ async function getSetting(key) {
 async function setSetting(key, value, updatedBy) {
   const { error } = await supabase
     .from('settings')
-    .upsert({ key, value: String(value), updated_by: updatedBy, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+    .upsert(
+      { key, value: String(value), updated_by: updatedBy, updated_at: new Date().toISOString() },
+      { onConflict: 'key' }
+    );
   if (error) throw error;
   invalidate();
 }
