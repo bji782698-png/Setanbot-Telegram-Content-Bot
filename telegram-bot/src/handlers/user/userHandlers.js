@@ -89,29 +89,30 @@ async function handleCheckJoin(ctx) {
   if (allJoined) {
     referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
     const settings = await settingsRepo.getAllSettings();
-    const user = await usersRepo.getUser(uid);
-    const humanVerified = Boolean(user?.human_verified);
-
     const { InlineKeyboard } = require('grammy');
     const kb = new InlineKeyboard();
 
-    if (humanVerified) {
-      kb.text(`📚 ${settings.videos_button_text}`, 'see_videos');
+    let needsVerification = false;
+    if (settings.human_verify_enabled === 'true') {
+      const user = await usersRepo.getUser(uid);
+      needsVerification = !user?.human_verified;
+    }
+
+    // Show See Videos first, Human Verification as its own separate button below
+    if (needsVerification) {
+      kb.text(settings.videos_button_text, 'see_videos').row();
+      kb.text(settings.human_verify_button_text || '🔐 Human Verification', 'start_human_verify');
     } else {
-      kb.text('🤖 Verify as not robot', 'verify_robot');
+      kb.text(settings.videos_button_text, 'see_videos');
     }
 
     const requestVerified = channels.some((channel) => channel.requires_approval);
-    const extraLine = humanVerified
-      ? ''
-      : '\n\n<b>One last step:</b> verify that you are not a robot to unlock the library.';
-
     await ctx.answerCallbackQuery('✅ Verified!');
     await ctx.editMessageText(
-      (requestVerified
-        ? '✅ Join request received and verified!'
-        : '✅ Membership verified!') + extraLine,
-      { parse_mode: 'HTML', reply_markup: kb }
+      requestVerified
+        ? '✅ Join request received and verified! You can now access our content library.'
+        : '✅ Membership verified! You can now access our content library.',
+      { reply_markup: kb }
     );
   } else {
     const { getChannelUrl } = require('../../services/forceJoin');
@@ -127,8 +128,28 @@ async function handleCheckJoin(ctx) {
   }
 }
 
+async function handleStartVerification(ctx) {
+  const uid = ctx.from.id;
+  try {
+    const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
+
+    if (channels.length > 0 && !allJoined) {
+      return ctx.answerCallbackQuery({
+        text: '❌ Please join all required channels first, then click Check Join.',
+        show_alert: true,
+      });
+    }
+
+    await ctx.answerCallbackQuery();
+    const humanVerify = require('./humanVerification');
+    return humanVerify.startHumanVerification(ctx);
+  } catch (err) {
+    logger.error(`handleStartVerification failed for ${uid}: ${err.message}`);
+    try { await ctx.answerCallbackQuery({ text: '⚠️ Something went wrong. Please try again.', show_alert: true }); } catch {}
+  }
+}
+
 async function handleSeeVideos(ctx) {
-  // Verify force join before allowing access
   const uid = ctx.from.id;
   const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
 
@@ -139,17 +160,22 @@ async function handleSeeVideos(ctx) {
     });
   }
 
-  // Human verification NO LONGER blocks access — user can see videos freely
+  // ─── Human verification gate ───
+  const settings = await settingsRepo.getAllSettings();
+  if (settings.human_verify_enabled === 'true') {
+    const user = await usersRepo.getUser(uid);
+    if (!user?.human_verified) {
+      return ctx.answerCallbackQuery({
+        text: `⚠️ Please complete "${settings.human_verify_button_text || 'Human Verification'}" first, then tap See Videos again.`,
+        show_alert: true,
+      });
+    }
+  }
+
   referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
   usersRepo.touchActivity(uid).catch(() => {});
   await showFolderView(ctx, null);
   await ctx.answerCallbackQuery();
-}
-
-async function handleVerifyRobot(ctx) {
-  await ctx.answerCallbackQuery();
-  const humanVerify = require('./humanVerification');
-  return humanVerify.startHumanVerification(ctx);
 }
 
 async function showFolderView(ctx, parentId) {
@@ -218,8 +244,8 @@ module.exports = {
   handleStart,
   handleJoinChannels,
   handleCheckJoin,
+  handleStartVerification,
   handleSeeVideos,
-  handleVerifyRobot,
   handleOpenFolder,
   handleViewContent,
   showFolderView,
