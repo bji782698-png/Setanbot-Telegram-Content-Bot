@@ -90,7 +90,22 @@ async function handleCheckJoin(ctx) {
     referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
     const settings = await settingsRepo.getAllSettings();
     const { InlineKeyboard } = require('grammy');
-    const kb = new InlineKeyboard().text(settings.videos_button_text, 'see_videos');
+    const kb = new InlineKeyboard();
+
+    let needsVerification = false;
+    if (settings.human_verify_enabled === 'true') {
+      const user = await usersRepo.getUser(uid);
+      needsVerification = !user?.human_verified;
+    }
+
+    // Show See Videos first, Human Verification as its own separate button below
+    if (needsVerification) {
+      kb.text(settings.videos_button_text, 'see_videos').row();
+      kb.text(settings.human_verify_button_text || '🔐 Human Verification', 'start_human_verify');
+    } else {
+      kb.text(settings.videos_button_text, 'see_videos');
+    }
+
     const requestVerified = channels.some((channel) => channel.requires_approval);
     await ctx.answerCallbackQuery('✅ Verified!');
     await ctx.editMessageText(
@@ -111,6 +126,22 @@ async function handleCheckJoin(ctx) {
       show_alert: true,
     });
   }
+}
+
+async function handleStartVerification(ctx) {
+  const uid = ctx.from.id;
+  const { allJoined, channels } = await forceJoinService.checkAllChannels(uid);
+
+  if (channels.length > 0 && !allJoined) {
+    return ctx.answerCallbackQuery({
+      text: '❌ Please join all required channels first, then click Check Join.',
+      show_alert: true,
+    });
+  }
+
+  await ctx.answerCallbackQuery();
+  const humanVerify = require('./humanVerification');
+  return humanVerify.startHumanVerification(ctx);
 }
 
 async function handleSeeVideos(ctx) {
@@ -207,6 +238,7 @@ module.exports = {
   handleStart,
   handleJoinChannels,
   handleCheckJoin,
+  handleStartVerification,
   handleSeeVideos,
   handleOpenFolder,
   handleViewContent,
