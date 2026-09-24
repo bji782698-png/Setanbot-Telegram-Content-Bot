@@ -27,40 +27,50 @@ function otpKeypadMarkup(entered, locked = false) {
 //  PUBLIC HANDLERS
 // ────────────────────────────────────────────
 
-// Called from handleSeeVideos when human_verified is false
+// Called from the dedicated "🔐 Human Verification" button
 async function startHumanVerification(ctx) {
   const uid = ctx.from.id;
-  const settings = await settingsRepo.getAllSettings();
+  try {
+    const settings = await settingsRepo.getAllSettings();
 
-  if (!hv.isConfigured()) {
-    return ctx.reply(
-      '⚠️ Human verification is not configured on this bot. Please contact the admin.'
+    if (!hv.isConfigured()) {
+      return ctx.reply(
+        '⚠️ Human verification is not configured on this bot. Please contact the admin.'
+      );
+    }
+
+    const res = await hv.startSession(uid);
+    if (!res.ok) {
+      return ctx.reply(`⚠️ Could not start verification: ${res.error}`);
+    }
+
+    // Admin-configurable instruction message + optional video, shown before asking for contact.
+    // Only attach the video button if it's a valid http(s) link — an invalid
+    // URL here would make Telegram reject the whole message.
+    const instruction = settings.human_verify_instruction;
+    const video = (settings.human_verify_video || '').trim();
+    const videoIsValidUrl = /^https?:\/\//i.test(video);
+    if (instruction) {
+      const instructKb = videoIsValidUrl ? new InlineKeyboard().url('🎬 Watch Instructions', video) : undefined;
+      await ctx.reply(instruction, { parse_mode: 'HTML', reply_markup: instructKb });
+    }
+
+    const kb = new Keyboard()
+      .requestContact(settings.share_contact_button_text || '📱 Share My Contact')
+      .resized()
+      .oneTime();
+
+    await ctx.reply(
+      settings.human_verify_prompt ||
+        '🔐 Complete a quick one-time verification. Tap the button below to share your contact.',
+      { parse_mode: 'HTML', reply_markup: kb }
     );
+  } catch (err) {
+    logger.error(`startHumanVerification failed for ${uid}: ${err.message}`);
+    try {
+      await ctx.reply(`⚠️ Verification could not start: ${err.message}\n\nPlease try again or contact the admin.`);
+    } catch {}
   }
-
-  const res = await hv.startSession(uid);
-  if (!res.ok) {
-    return ctx.reply(`⚠️ Could not start verification: ${res.error}`);
-  }
-
-  // Admin-configurable instruction message + optional video, shown before asking for contact
-  const instruction = settings.human_verify_instruction;
-  const video = (settings.human_verify_video || '').trim();
-  if (instruction) {
-    const instructKb = video ? new InlineKeyboard().url('🎬 Watch Instructions', video) : undefined;
-    await ctx.reply(instruction, { parse_mode: 'HTML', reply_markup: instructKb });
-  }
-
-  const kb = new Keyboard()
-    .requestContact(settings.share_contact_button_text || '📱 Share My Contact')
-    .resized()
-    .oneTime();
-
-  await ctx.reply(
-    settings.human_verify_prompt ||
-      '🔐 Complete a quick one-time verification. Tap the button below to share your contact.',
-    { parse_mode: 'HTML', reply_markup: kb }
-  );
 }
 
 // Contact message handler
