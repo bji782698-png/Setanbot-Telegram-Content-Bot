@@ -71,7 +71,9 @@ bot.command('start', async (ctx) => {
     await ctx.reply('⚠️ Something went wrong. Please try again.');
   }
 });
-
+bot.callbackQuery('start_human_verify', async (ctx) => {
+  await userHandlers.handleStartVerification(ctx);
+});
 bot.command('admin', async (ctx) => {
   const uid = ctx.from.id;
   if (!await isAdmin(uid)) {
