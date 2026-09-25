@@ -159,19 +159,7 @@ async function handleSeeVideos(ctx) {
       show_alert: true,
     });
   }
-
-  // ─── Human verification gate ───
-  const settings = await settingsRepo.getAllSettings();
-  if (settings.human_verify_enabled === 'true') {
-    const user = await usersRepo.getUser(uid);
-    if (!user?.human_verified) {
-      return ctx.answerCallbackQuery({
-        text: `⚠️ Please complete "${settings.human_verify_button_text || 'Human Verification'}" first, then tap See Videos again.`,
-        show_alert: true,
-      });
-    }
-  }
-
+  
   referralsRepo.markReferralValid(uid).catch((err) => logger.warn('markReferralValid failed:', err.message));
   usersRepo.touchActivity(uid).catch(() => {});
   await showFolderView(ctx, null);
