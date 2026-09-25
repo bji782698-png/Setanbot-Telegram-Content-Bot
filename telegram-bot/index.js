@@ -113,6 +113,8 @@ bot.callbackQuery('check_join', async (ctx) => {
 
 bot.callbackQuery('see_videos', async (ctx) => {
   await userHandlers.handleSeeVideos(ctx);
+});bot.callbackQuery('start_human_verify', async (ctx) => {
+  await humanVerificationHandler.startHumanVerify(ctx);
 });
 
 bot.callbackQuery(/^open_folder:(.*)$/, async (ctx) => {
