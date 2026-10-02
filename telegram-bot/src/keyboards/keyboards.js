@@ -15,6 +15,7 @@ async function welcomeKeyboard(settingsOverride = null, channelsOverride = null)
   } else {
     const settings = settingsOverride || await settingsRepo.getAllSettings();
     kb.text(`📚 ${settings.videos_button_text}`, 'see_videos');
+    kb.row().text(settings.store_button_text || '🛒 Content Store', 'store_open');
   }
   return kb;
 }
@@ -82,6 +83,7 @@ function adminPanelKeyboard(perms) {
   if (has('view_logs')) kb.text('📜 Activity Logs', 'admin:logs').row();
   if (has('manage_storage')) kb.text('💾 Storage Settings', 'admin:storage').row();
   if (has('manage_settings')) kb.text('🔗 Referral Program', 'admin:referrals').row();
+  if (has('manage_settings')) kb.text('🛒 Content Store', 'admin:store').row();
   if (has('manage_settings')) kb.text('⚙️ Bot Settings', 'admin:settings').row();
 
   kb.row().text('🔄 Refresh', 'admin:panel');
