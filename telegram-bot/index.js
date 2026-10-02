@@ -16,6 +16,8 @@ const userAdminHandlers = require('./src/handlers/admin/userHandlers');
 const adminMgmtHandlers = require('./src/handlers/admin/adminHandlers');
 const storageHandlers = require('./src/handlers/admin/storageHandlers');
 const settingsHandlers = require('./src/handlers/admin/settingsHandlers');
+const storeUser = require('./src/handlers/user/storeHandlers');
+const storeAdmin = require('./src/handlers/admin/storeHandlers');
 const session = require('./src/utils/session');
 const logger = require('./src/utils/logger');
 const { ensureSuperAdmin } = require('./src/utils/bootstrap');
@@ -119,6 +121,12 @@ bot.callbackQuery('start_human_verify', async (ctx) => {
   await humanVerificationHandler.startHumanVerification(ctx);
 });
 
+// Content Store (user)
+bot.callbackQuery('store_open', (ctx) => storeUser.openStore(ctx));
+bot.callbackQuery(/^store_item:(.+)$/, (ctx) => storeUser.showItem(ctx, ctx.match[1]));
+bot.callbackQuery(/^store_buy:(.+)$/, (ctx) => storeUser.buy(ctx, ctx.match[1]));
+bot.callbackQuery(/^store_access:(.+)$/, (ctx) => storeUser.access(ctx, ctx.match[1]));
+
 bot.callbackQuery(/^open_folder:(.*)$/, async (ctx) => {
   const folderId = ctx.match?.[1];
   if (folderId === 'null' || !folderId) {
@@ -139,6 +147,11 @@ bot.callbackQuery(/^hv_otp\|/, async (ctx) => {
 });
 
 // ---- Admin callbacks ----
+
+// Content Store (admin) — must stay above the generic admin handlers
+bot.callbackQuery('admin:store', (ctx) => storeAdmin.route(ctx));
+bot.callbackQuery(/^ast:/, (ctx) => storeAdmin.route(ctx));
+bot.callbackQuery(/^stp:(a|r):(.+)$/, (ctx) => storeAdmin.decide(ctx, ctx.match[1], ctx.match[2]));
 
 bot.callbackQuery('admin:panel', async (ctx) => {
   const uid = ctx.from.id;
@@ -172,6 +185,10 @@ bot.on('message:text', async (ctx, next) => {
   // Nudge user if they type during wrong stage (OTP / await_contact)
   if (await humanVerificationHandler.tryHandleWrongStageText(ctx)) return;
 
+  // Content Store: admin input flows + user payment proof (UTR)
+  if (await storeAdmin.handleInput(ctx)) return;
+  if (await storeUser.handleText(ctx)) return;
+
   const isSkip = /^\/skip(@\w+)?$/i.test(ctx.message.text.trim());
   if (ctx.message.text.startsWith('/') && !isSkip) return next();
 
@@ -184,6 +201,13 @@ bot.on('message:text', async (ctx, next) => {
 // Contact handler for human verification
 bot.on('message:contact', async (ctx) => {
   await humanVerificationHandler.handleContact(ctx);
+});
+
+// Content Store: screenshots (admin item/QR images + user payment proof)
+bot.on('message:photo', async (ctx, next) => {
+  if (await storeAdmin.handleInput(ctx)) return;
+  if (await storeUser.handlePhoto(ctx)) return;
+  return next();
 });
 
 // Media messages during upload flow
