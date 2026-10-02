@@ -105,6 +105,7 @@ async function handleCheckJoin(ctx) {
     } else {
       kb.text(settings.videos_button_text, 'see_videos');
     }
+    kb.row().text(settings.store_button_text || '🛒 Content Store', 'store_open');
 
     const requestVerified = channels.some((channel) => channel.requires_approval);
     await ctx.answerCallbackQuery('✅ Verified!');
